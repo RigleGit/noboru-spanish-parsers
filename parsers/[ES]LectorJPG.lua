@@ -1,4 +1,4 @@
-LectorJPG = Parser:new("LectorJPG", "https://visorjpg.lat", "ESP", "LECTORJPGESP", 1)
+LectorJPG = Parser:new("LectorJPG", "https://visorjpg.lat", "ESP", "LECTORJPGESP", 2)
 
 local API = "https://api.visorjpg.lat"
 local JPEG_PROXY = "https://wsrv.nl/?url="
@@ -124,28 +124,48 @@ local function unescapeJSON(value)
 	return value:gsub("\\/", "/"):gsub('\\"', '"'):gsub("\\\\", "\\")
 end
 
-local function appendManga(text, results)
+local function appendManga(text, results, seen)
 	results.NoPages = true
 	local ok, payload = pcall(decodeJSON, text)
 	if not ok or type(payload) ~= "table" or type(payload.data) ~= "table" then return end
+	local before = #results
 	for _, manga in ipairs(payload.data) do
-		if type(manga) == "table" and type(manga.name) == "string" and type(manga.slug) == "string" and type(manga.cover_url) == "string" then
+		if type(manga) == "table" and type(manga.name) == "string" and type(manga.slug) == "string"
+			and type(manga.cover_url) == "string" and not seen[manga.slug] then
+			seen[manga.slug] = true
 			results[#results + 1] = CreateManga(manga.name, manga.slug, compatibleImage(manga.cover_url), LectorJPG.ID, LectorJPG.Link .. "/series/" .. manga.slug)
-			results.NoPages = false
 			coroutine.yield(false)
 		end
 	end
+	if #results > before then return payload.next_cursor end
 end
 
 function LectorJPG:getPopularManga(page, results)
 	if page ~= 1 then results.NoPages = true; return end
-	appendManga(fetch(API .. "/home/trending"), results)
+	appendManga(fetch(API .. "/home/trending"), results, {})
 end
 
 function LectorJPG:searchManga(query, page, results)
-	if page ~= 1 then results.NoPages = true; return end
-	-- The query is already escaped by ParserManager before reaching parsers.
-	appendManga(fetch(API .. "/search?cursor=&name=" .. query), results)
+	-- Noboru appends to one list until the query changes. A page number
+	-- alone cannot identify a cursor, so never guess or replay past pages.
+	local state = results._lectorjpgSearch
+	results._lectorjpgSearch = nil
+	results.NoPages = true
+	if page == 1 then
+		state = {query = query, page = 1, cursor = "", seen = {}, used = {}}
+	elseif not state or state.query ~= query or state.page ~= page then
+		return
+	end
+
+	-- ParserManager has escaped the query already. Encode only the opaque cursor.
+	local url = API .. "/search?cursor=" .. urlEncode(state.cursor) .. "&name=" .. query
+	state.used[state.cursor] = true
+	local cursor = appendManga(fetch(url), results, state.seen)
+	if type(cursor) == "string" and cursor ~= "" and not state.used[cursor] then
+		state.cursor, state.page = cursor, page + 1
+		results._lectorjpgSearch = state
+		results.NoPages = false
+	end
 end
 
 function LectorJPG:getChapters(manga, results)
